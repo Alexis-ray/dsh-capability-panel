@@ -9,6 +9,7 @@ DSH Settings 只读「能力总览」分栏插件（适配 `DSH NEXT 2.0.24-next
 1. **Skills**：合并 `ctx.skills.snapshot({ cwd })` 与本地项目/用户技能目录（`.dsh/skills`、`.agents/skills`、`~/.dsh/skills`、`~/.agents/skills`），按 `项目级 / 用户级 / 内置` 分组展示、标出同名覆盖关系（`shadowed`），支持点击展开只读预览 `SKILL.md` 正文。
 2. **MCP 服务**：合并 `ctx.mcpManager?.list()`、`cordis.patch.yml` 中的 `@deepseek-ai/dsh-mcp-client` 条目与 `ctx.tools` 注册的 `mcp__<server>__<tool>` 实时工具清单，脱敏展示传输方式、超时、工作区、命令摘要与 `env`/`headers` 键名（绝不暴露密钥值）。
 3. **指令与记忆**：只读展示 `~/.dsh/AGENTS.md` 与当前工作区 `AGENTS.md` 状态及正文预览，以及 `~/.dsh/memory-vault` 全局与各项目记忆条数统计。
+4. **Antigravity 桥接体检**：当检测到已安装 `dsh-agy-link` 时，只读检查 `~/.dsh/agy-link/runtime-overrides.json` 中的 `mcpBridge` 与 `forwardSystemPrompt` 状态；任一未开启时在顶部展示醒目告警横幅，防止 Antigravity 会话与 DSH 宿主能力静默断链。
 
 ## 安全边界
 

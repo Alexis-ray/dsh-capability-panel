@@ -1,6 +1,6 @@
 {
   "name": "dsh-capability-panel",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DSH Settings panel showing deployed Skills, MCP servers/tools, and active Instructions/Memory (read-only).",
   "type": "module",
   "license": "MIT",

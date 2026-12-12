@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  collectAgyBridgeStatus,
   collectInstructionsAndMemory,
   collectMcpServers,
   collectSkills,
@@ -343,6 +344,48 @@ test('collectInstructionsAndMemory counts global/project memories and readInstru
         (err) => err.statusCode === 403 && err.code === 'FORBIDDEN_TARGET',
       );
     }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('collectAgyBridgeStatus reports missing bridge switches and becomes healthy when both are enabled', async () => {
+  const tmp = makeTempDir('dcp-bridge-');
+  try {
+    const notInstalled = await collectAgyBridgeStatus({ dshHome: tmp });
+    assert.equal(notInstalled.installed, false);
+    assert.equal(notInstalled.healthy, true);
+
+    mkdirSync(path.join(tmp, 'profiles', 'desktop'), { recursive: true });
+    writeFileSync(
+      path.join(tmp, 'profiles', 'desktop', 'package.json'),
+      JSON.stringify({ dependencies: { 'dsh-agy-link': '0.6.160' } }),
+      'utf8',
+    );
+    const missing = await collectAgyBridgeStatus({ dshHome: tmp });
+    assert.equal(missing.installed, true);
+    assert.equal(missing.healthy, false);
+    assert.equal(missing.issues.length, 2);
+
+    mkdirSync(path.join(tmp, 'agy-link'), { recursive: true });
+    writeFileSync(
+      path.join(tmp, 'agy-link', 'runtime-overrides.json'),
+      JSON.stringify({
+        mcpBridge: true,
+        mcpBridgeScope: 'host-only',
+        mcpConfigScope: 'acp',
+        mcpAlwaysLoadMaxBytes: 600,
+        forwardSystemPrompt: true,
+      }),
+      'utf8',
+    );
+    const ok = await collectAgyBridgeStatus({ dshHome: tmp });
+    assert.equal(ok.installed, true);
+    assert.equal(ok.healthy, true);
+    assert.equal(ok.mcpConfigScope, 'acp');
+    assert.equal(ok.mcpBridgeScope, 'host-only');
+    assert.equal(ok.mcpAlwaysLoadMaxBytes, 600);
+    assert.equal(ok.issues.length, 0);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
