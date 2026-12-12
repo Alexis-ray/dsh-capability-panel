@@ -1,0 +1,3 @@
+- insert:
+    - id: capability-panel
+      name: 'dsh-capability-panel'
