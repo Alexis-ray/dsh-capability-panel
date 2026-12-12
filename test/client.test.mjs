@@ -130,7 +130,7 @@ test('lib/client.js registers through __ModuleLoader__, injects style and settin
     },
     slots: {
       inject(slotName, factory) {
-        assert.equal(slotName, 'settings.section');
+        assert.ok(slotName === 'settings.section' || slotName === 'settings.section.icon');
         return factory();
       },
       register(opts, component) {
@@ -143,22 +143,32 @@ test('lib/client.js registers through __ModuleLoader__, injects style and settin
   };
 
   const dispose = clientExports.apply(mockClientCtx);
-  assert.equal(slotRegistrations.length, 1);
-  assert.equal(slotRegistrations[0].opts.id, 'capability-panel');
-  assert.equal(slotRegistrations[0].opts.order, 60);
-  assert.equal(slotRegistrations[0].opts.label, '能力总览');
+  assert.equal(slotRegistrations.length, 2);
+  const sectionReg = slotRegistrations.find((r) => r.opts.name === 'settings.section');
+  const iconReg = slotRegistrations.find((r) => r.opts.name === 'settings.section.icon');
+  assert.ok(sectionReg);
+  assert.ok(iconReg);
+  assert.equal(sectionReg.opts.id, 'capability-panel');
+  assert.equal(sectionReg.opts.order, 60);
+  assert.equal(sectionReg.opts.label, '能力总览');
+  assert.equal(iconReg.opts.id, 'capability-panel');
   assert.equal(fakeStyleNodes.has('dsh-capability-panel-style'), true);
+
+  const iconVnode = iconReg.component({ size: 16, active: true });
+  assert.equal(iconVnode.type, 'svg');
+  assert.equal(iconVnode.props.viewBox, '0 0 16 16');
+  assert.equal(iconVnode.props.stroke, 'currentColor');
 
   // Render smoke check on initial loading state and populated state.
   stateIdx = 0;
   stateHookMode = 'initial';
-  const vnodeInitial = slotRegistrations[0].component({});
+  const vnodeInitial = sectionReg.component({});
   assert.ok(vnodeInitial);
   assert.equal(vnodeInitial.props.className, 'dcp-root');
 
   stateIdx = 0;
   stateHookMode = 'populated';
-  const vnodePopulated = slotRegistrations[0].component({});
+  const vnodePopulated = sectionReg.component({});
   assert.ok(vnodePopulated);
   const serializedTree = JSON.stringify(vnodePopulated);
   assert.match(serializedTree, /pdf-hub/);
@@ -170,6 +180,7 @@ test('lib/client.js registers through __ModuleLoader__, injects style and settin
   // Verify cleanup removes slot and style tag.
   dispose();
   for (const fn of effectCleanups) fn();
-  assert.equal(slotRegistrations[0].opts._disposed, true);
+  assert.equal(sectionReg.opts._disposed, true);
+  assert.equal(iconReg.opts._disposed, true);
   assert.equal(fakeStyleNodes.has('dsh-capability-panel-style'), false);
 });
