@@ -8,7 +8,9 @@ import {
   collectInstructionsAndMemory,
   collectMcpServers,
   collectSkills,
+  extractToolDefinitions,
   parseCordisPatchMcpEntries,
+  parseCordisWorkspaceMcpEntries,
   parseMcpToolName,
   parseSkillFrontmatter,
   readInstructionContent,
@@ -386,6 +388,223 @@ test('collectAgyBridgeStatus reports missing bridge switches and becomes healthy
     assert.equal(ok.mcpBridgeScope, 'host-only');
     assert.equal(ok.mcpAlwaysLoadMaxBytes, 600);
     assert.equal(ok.issues.length, 0);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('extractToolDefinitions prefers dsh-tools 0.4 getAll(), falls back to visible(), then legacy definitions()/view()', () => {
+  const modern = [{ name: 'mcp__matlab__eval', description: 'Evaluate' }];
+  const legacy = [{ name: 'mcp__legacy__ping', description: 'Legacy' }];
+  const visibleMap = new Map([['mcp__visible__go', { name: 'mcp__visible__go', description: 'Visible' }]]);
+
+  // getAll() wins when both modern and legacy readers exist.
+  assert.deepEqual(
+    extractToolDefinitions({ getAll: () => modern, visible: () => visibleMap, definitions: () => legacy }).map((d) => d.name),
+    ['mcp__matlab__eval'],
+  );
+
+  // visible() is used when getAll() throws or is absent.
+  assert.deepEqual(
+    extractToolDefinitions({ getAll: () => { throw new Error('no root'); }, visible: () => visibleMap }).map((d) => d.name),
+    ['mcp__visible__go'],
+  );
+  assert.deepEqual(
+    extractToolDefinitions({ visible: () => visibleMap }).map((d) => d.name),
+    ['mcp__visible__go'],
+  );
+
+  // Empty modern readers fall through to legacy definitions() and view().
+  assert.deepEqual(
+    extractToolDefinitions({ getAll: () => [], visible: () => new Map(), definitions: () => legacy }).map((d) => d.name),
+    ['mcp__legacy__ping'],
+  );
+  assert.deepEqual(
+    extractToolDefinitions({
+      view: () => ({ visible: new Map([['x', { name: 'mcp__view__x', description: 'View' }]]) }),
+    }).map((d) => d.name),
+    ['mcp__view__x'],
+  );
+  assert.deepEqual(extractToolDefinitions(null), []);
+});
+
+test('collectMcpServers reports live tool counts from getAll() and visible() on dsh-tools 0.4', async () => {
+  const tmp = makeTempDir('dcp-mcp-live-');
+  try {
+    const patchPath = path.join(tmp, 'cordis.patch.yml');
+    writeFileSync(patchPath, '- id: workspace-mcp\n  config:\n    servers: []\n', 'utf8');
+
+    const makeCtx = (tools) => ({ get: (key) => (key === 'tools' ? tools : undefined) });
+
+    const viaGetAll = await collectMcpServers({
+      ctx: makeCtx({ getAll: () => [{ name: 'mcp__matlab__eval', description: 'Eval' }] }),
+      patchPath,
+    });
+    const matlabGetAll = viaGetAll.servers.find((s) => s.serverName === 'matlab');
+    assert.equal(matlabGetAll.status, 'online');
+    assert.equal(matlabGetAll.toolCount, 1);
+    assert.equal(viaGetAll.summary.totalTools, 1);
+
+    const viaVisible = await collectMcpServers({
+      ctx: makeCtx({
+        getAll: () => { throw new Error('no root'); },
+        visible: () => new Map([['mcp__matlab__plot', { name: 'mcp__matlab__plot', description: 'Plot' }]]),
+      }),
+      patchPath,
+    });
+    const matlabVisible = viaVisible.servers.find((s) => s.serverName === 'matlab');
+    assert.equal(matlabVisible.status, 'online');
+    assert.equal(matlabVisible.toolCount, 1);
+    assert.equal(matlabVisible.tools[0].rawName, 'plot');
+    assert.equal(viaVisible.summary.totalTools, 1);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('collectMcpServers parses workspace-mcp nodes, project-local .dsh/mcp.json, and redacts workspace secrets', async () => {
+  const tmp = makeTempDir('dcp-ws-mcp-');
+  try {
+    const patchPath = path.join(tmp, 'cordis.patch.yml');
+    const cwd = path.join(tmp, 'Poly Bridge');
+    mkdirSync(path.join(cwd, '.dsh'), { recursive: true });
+
+    const patchYaml = `
+- insert:
+    - id: mcp-matlab
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: matlab
+        command: 'matlab-mcp.exe'
+- id: workspace-mcp
+  config:
+    servers:
+      - serverName: pb-mcp
+        workspaces:
+          - 'D:\\Files\\Poly Bridge'
+        transport: stdio
+        command: 'D:\\anaconda3\\python.exe'
+        args:
+          - 'D:\\Files\\Poly Bridge\\mcp-server\\pb_mcp.py'
+          - '--api-key=workspace-secret-value'
+        env:
+          WORKSPACE_TOKEN: 'workspace-env-secret'
+        cwd: 'D:\\Files\\Poly Bridge'
+        toolCallTimeoutMs: 120000
+      - serverName: sts-mcp
+        workspaces: ['D:\\Files\\Slay the Spire']
+        transport: stdio
+        command: 'python.exe'
+        disabled: true
+`;
+    writeFileSync(patchPath, patchYaml, 'utf8');
+    writeFileSync(
+      path.join(cwd, '.dsh', 'mcp.json'),
+      JSON.stringify({
+        servers: [
+          {
+            serverName: 'local-demo',
+            transport: 'stdio',
+            command: 'node',
+            args: ['demo.js', '--token=local-secret'],
+            env: { LOCAL_SECRET: 'local-env-secret' },
+            cwd,
+          },
+          { name: 'bad-entry' },
+        ],
+      }),
+      'utf8',
+    );
+
+    const parsed = parseCordisWorkspaceMcpEntries(patchYaml);
+    assert.deepEqual(parsed.map((e) => e.serverName), ['pb-mcp', 'sts-mcp']);
+    assert.deepEqual(parsed[0].workspaces, ['D:\\Files\\Poly Bridge']);
+    assert.deepEqual(parsed[1].workspaces, ['D:\\Files\\Slay the Spire']);
+    assert.equal(parsed[0].scope, 'workspace');
+    assert.equal(parsed[0].command, 'D:\\anaconda3\\python.exe');
+    assert.deepEqual(parsed[0].args.slice(0, 1), ['D:\\Files\\Poly Bridge\\mcp-server\\pb_mcp.py']);
+    assert.equal(parsed[0].toolCallTimeoutMs, 120000);
+
+    const res = await collectMcpServers({ patchPath, cwd });
+    const serialized = JSON.stringify(res);
+    assert.equal(serialized.includes('workspace-secret-value'), false);
+    assert.equal(serialized.includes('workspace-env-secret'), false);
+    assert.equal(serialized.includes('local-secret'), false);
+    assert.equal(serialized.includes('local-env-secret'), false);
+
+    const pb = res.servers.find((s) => s.serverName === 'pb-mcp');
+    assert.equal(pb.scope, 'workspace');
+    assert.deepEqual(pb.workspaces, ['D:\\Files\\Poly Bridge']);
+    assert.equal(pb.source, 'workspace-mcp');
+    assert.equal(pb.transport, 'stdio');
+    assert.equal(pb.cwd, 'D:\\Files\\Poly Bridge');
+    assert.equal(pb.status, 'idle');
+    assert.deepEqual(pb.envKeys, ['WORKSPACE_TOKEN']);
+    assert.match(pb.commandSummary, /pb_mcp\.py/);
+    assert.equal(pb.commandSummary.includes('workspace-secret-value'), false);
+
+    const sts = res.servers.find((s) => s.serverName === 'sts-mcp');
+    assert.equal(sts.status, 'disabled');
+    assert.deepEqual(sts.workspaces, ['D:\\Files\\Slay the Spire']);
+
+    const local = res.servers.find((s) => s.serverName === 'local-demo');
+    assert.equal(local.scope, 'workspace');
+    assert.equal(local.source, 'project-mcp-json');
+    assert.deepEqual(local.workspaces, [cwd]);
+    assert.equal(local.toolCount, 0);
+    assert.deepEqual(local.envKeys, ['LOCAL_SECRET']);
+    assert.equal(res.servers.some((s) => s.serverName === 'bad-entry'), false);
+    assert.equal(res.summary.total, 4); // matlab, pb-mcp, sts-mcp, local-demo
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('collectInstructionsAndMemory reports memoryPluginActive from profile package.json or live memory_search tool', async () => {
+  const tmp = makeTempDir('dcp-memory-plugin-');
+  try {
+    const dshHome = path.join(tmp, 'dsh');
+    const profileDir = path.join(dshHome, 'profiles', 'desktop');
+    mkdirSync(profileDir, { recursive: true });
+    // A vault directory alone must not be mistaken for an active plugin.
+    mkdirSync(path.join(dshHome, 'memory-vault', 'global'), { recursive: true });
+    writeFileSync(path.join(dshHome, 'memory-vault', 'global', 'fact.md'), 'fact', 'utf8');
+
+    const idle = await collectInstructionsAndMemory({ dshHome });
+    assert.equal(idle.memoryPluginActive, false);
+    assert.equal(idle.memoryPlugin.active, false);
+    assert.equal(idle.memory.pluginActive, false);
+    assert.equal(idle.memoryPlugin.memorySearchTool, false);
+    assert.equal(idle.memory.totalCount, 1);
+
+    // Profile package.json dependency and bundle signals.
+    writeFileSync(
+      path.join(profileDir, 'package.json'),
+      JSON.stringify({
+        dependencies: { 'dsh-memory-lite': 'link:C:/DSH_workplace/dsh-memory-plugin' },
+        dsh: { profile: { bundles: ['dsh-memory-lite'] } },
+      }),
+      'utf8',
+    );
+    const mounted = await collectInstructionsAndMemory({ dshHome });
+    assert.equal(mounted.memoryPluginActive, true);
+    assert.equal(mounted.memoryPlugin.dependencyInProfile, true);
+    assert.equal(mounted.memoryPlugin.bundleInProfile, true);
+    assert.equal(mounted.memoryPlugin.memorySearchTool, false);
+    assert.equal(mounted.memory.totalCount, 1);
+
+    // Live tool signal works even without a profile package.json.
+    const ctx = {
+      get: (key) => (key === 'tools'
+        ? { getAll: () => [{ name: 'memory_search' }, { name: 'read' }] }
+        : undefined),
+    };
+    const withTool = await collectInstructionsAndMemory({ dshHome: path.join(tmp, 'empty-dsh'), ctx });
+    assert.equal(withTool.memoryPluginActive, true);
+    assert.equal(withTool.memoryPlugin.memorySearchTool, true);
+    assert.equal(withTool.memoryPlugin.dependencyInProfile, false);
+    assert.equal(withTool.memoryPlugin.bundleInProfile, false);
+    assert.equal(withTool.warnings.length, 0);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
